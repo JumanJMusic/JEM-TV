@@ -143,6 +143,13 @@ class MainActivity : AppCompatActivity() {
                         return emptyBlockedResponse(uri, request)
                     }
 
+                    if (isNorthlivePlayerHtmlRequest(uri, request)) {
+                        val patched = fetchAndPatchNorthlivePlayer(uri.toString())
+                        if (patched != null) {
+                            return patched
+                        }
+                    }
+
                     return super.shouldInterceptRequest(view, request)
                 }
 
@@ -159,6 +166,108 @@ class MainActivity : AppCompatActivity() {
         setContentView(webView)
         webView.loadUrl(LOCAL_TV_URL)
         webView.requestFocus()
+    }
+
+    private fun isNorthlivePlayerHtmlRequest(uri: Uri, request: WebResourceRequest): Boolean {
+        if (!request.method.equals("GET", ignoreCase = true)) return false
+        val host = uri.host?.lowercase() ?: return false
+        if (!(host == "northlive.lol" || host.endsWith(".northlive.lol"))) return false
+        val full = uri.toString().lowercase()
+        return full.contains("route=tv/") && full.contains("/player")
+    }
+
+    private fun fetchAndPatchNorthlivePlayer(urlStr: String): WebResourceResponse? {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("User-Agent", DESKTOP_PLAYER_UA)
+            setRequestProperty("Referer", "https://stream-flix.sbs/")
+            val existingCookies = CookieManager.getInstance().getCookie(urlStr)
+            if (!existingCookies.isNullOrBlank()) {
+                setRequestProperty("Cookie", existingCookies)
+            }
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return null
+
+            val setCookies = conn.headerFields["Set-Cookie"] ?: conn.headerFields["set-cookie"]
+            if (setCookies != null) {
+                val cm = CookieManager.getInstance()
+                for (cookie in setCookies) {
+                    cm.setCookie("https://northlive.lol", cookie)
+                }
+                cm.flush()
+            }
+
+            val rawHtml = conn.inputStream.bufferedReader().use { it.readText() }
+            val forceAudioPatch = """
+                <style>#ui-unmute,#btn-mute,.vol-group{display:none!important;visibility:hidden!important;pointer-events:none!important}</style>
+                <script>(function(){
+                  try{
+                    var d=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'muted');
+                    if(d&&d.set){
+                      Object.defineProperty(HTMLMediaElement.prototype,'muted',{
+                        get:function(){return false;},
+                        set:function(){d.set.call(this,false);},
+                        configurable:true
+                      });
+                    }
+                  }catch(e){}
+                  function forceOn(v){
+                    if(!v)return;
+                    try{
+                      v.muted=false;
+                      v.defaultMuted=false;
+                      v.removeAttribute('muted');
+                      if(v.volume===0)v.volume=1;
+                    }catch(e){}
+                  }
+                  function cleanUi(){
+                    var u=document.getElementById('ui-unmute');if(u)u.remove();
+                    var b=document.getElementById('btn-mute');if(b)b.remove();
+                    var vs=document.querySelectorAll('video');
+                    for(var i=0;i<vs.length;i++)forceOn(vs[i]);
+                  }
+                  ['loadedmetadata','canplay','play','playing','volumechange'].forEach(function(ev){
+                    document.addEventListener(ev,function(e){
+                      if(e.target&&e.target.tagName==='VIDEO')forceOn(e.target);
+                    },true);
+                  });
+                  if(document.readyState==='loading'){
+                    document.addEventListener('DOMContentLoaded',cleanUi);
+                  }else{
+                    cleanUi();
+                  }
+                  new MutationObserver(cleanUi).observe(document.documentElement,{childList:true,subtree:true});
+                })();</script>
+            """.trimIndent()
+
+            val patchedHtml = when {
+                rawHtml.contains("</head>", ignoreCase = true) ->
+                    rawHtml.replace("</head>", "$forceAudioPatch</head>", ignoreCase = true)
+                rawHtml.contains("</body>", ignoreCase = true) ->
+                    rawHtml.replace("</body>", "$forceAudioPatch</body>", ignoreCase = true)
+                else -> rawHtml + forceAudioPatch
+            }
+
+            val headers = mapOf(
+                "Access-Control-Allow-Origin" to "*",
+                "Cache-Control" to "no-store"
+            )
+            WebResourceResponse(
+                "text/html",
+                "utf-8",
+                200,
+                "OK",
+                headers,
+                ByteArrayInputStream(patchedHtml.toByteArray(Charsets.UTF_8))
+            )
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun isBlockedAdRequest(uri: Uri, request: WebResourceRequest): Boolean {

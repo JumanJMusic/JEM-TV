@@ -200,7 +200,6 @@
     <iframe
       id="player-frame"
       title="Lecteur Régie Sport TV"
-      sandbox="allow-scripts allow-same-origin allow-presentation"
       allow="autoplay *; encrypted-media *; picture-in-picture *; fullscreen *"
       allowfullscreen
       referrerpolicy="origin"
@@ -409,32 +408,6 @@
           loadChannel(state.slug);
         });
         drawerBody.appendChild(reloadBtn);
-
-        var popupBtn = document.createElement('button');
-        popupBtn.type = 'button';
-        popupBtn.className = 'list-btn';
-        var pMain = document.createElement('div');
-        pMain.className = 'item-main';
-        var pTitle = document.createElement('div');
-        pTitle.className = 'item-title';
-        pTitle.textContent = 'Blocage anti-popups';
-        pMain.appendChild(pTitle);
-        var pTag = document.createElement('span');
-        pTag.className = 'item-tag';
-        pTag.textContent = state.antiPopup ? 'ACTIF' : 'INACTIF';
-        popupBtn.appendChild(pMain);
-        popupBtn.appendChild(pTag);
-        popupBtn.addEventListener('click', function () {
-          state.antiPopup = !state.antiPopup;
-          if (state.antiPopup) {
-            frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
-          } else {
-            frame.removeAttribute('sandbox');
-          }
-          if (state.playerUrl) frame.src = state.playerUrl;
-          renderDrawerBody();
-        });
-        drawerBody.appendChild(popupBtn);
       }
 
       window.__onChannelResolved = function (jsonText) {
