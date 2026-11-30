@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Régie Sport TV — Fire TV</title>
+  <title>Régie Sport TV — Menu Fire TV</title>
   <style>
     :root {
       --bg: #090A0F;
       --panel: #0D0F16;
       --card: #131622;
-      --border: rgba(255, 255, 255, 0.1);
+      --border: rgba(255, 255, 255, 0.12);
       --accent: #E11D48;
       --text: #F4F4F5;
       --muted: #A1A1AA;
@@ -19,19 +19,16 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #000;
+      background: transparent;
       color: var(--text);
       font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       user-select: none;
     }
-    #app { position: fixed; inset: 0; background: #000; }
-    #player-frame {
-      position: absolute;
+    #app {
+      position: fixed;
       inset: 0;
-      width: 100%;
-      height: 100%;
-      border: 0;
-      background: #000;
+      background: transparent;
+      pointer-events: none;
     }
     .overlay-center {
       position: absolute;
@@ -41,10 +38,11 @@
       align-items: center;
       justify-content: center;
       gap: 14px;
-      background: rgba(9, 10, 15, 0.94);
+      background: rgba(9, 10, 15, 0.92);
       z-index: 15;
       padding: 24px;
       text-align: center;
+      pointer-events: auto;
     }
     .hidden { display: none !important; }
     .spinner {
@@ -73,7 +71,7 @@
       min-height: 48px;
       padding: 0 18px;
       border-radius: 12px;
-      border: 1px solid rgba(255, 255, 255, 0.18);
+      border: 1px solid rgba(255, 255, 255, 0.22);
       background: rgba(9, 10, 15, 0.82);
       color: #fff;
       font-size: 15px;
@@ -90,7 +88,8 @@
       inset: 0;
       z-index: 40;
       display: flex;
-      background: rgba(0, 0, 0, 0.68);
+      background: rgba(0, 0, 0, 0.65);
+      pointer-events: auto;
     }
     .drawer {
       width: min(420px, 90vw);
@@ -197,14 +196,6 @@
 </head>
 <body>
   <div id="app">
-    <iframe
-      id="player-frame"
-      title="Lecteur Régie Sport TV"
-      allow="autoplay *; encrypted-media *; picture-in-picture *; fullscreen *"
-      allowfullscreen
-      referrerpolicy="origin"
-    ></iframe>
-
     <div id="loading-overlay" class="overlay-center">
       <div class="spinner"></div>
       <div id="loading-title" style="font-size:16px;font-weight:600;">Connexion à CANAL+ SPORT FHD…</div>
@@ -256,17 +247,14 @@
       var state = {
         slug: DEFAULT_SLUG,
         channelName: 'CANAL+ SPORT FHD',
-        playerUrl: '',
         variants: [],
         channels: [
           { slug: 'canal-sport-fhd-b', name: 'CANAL+ SPORT FHD', categoryLabel: 'Sport', country: 'France' }
         ],
         menuOpen: false,
-        activeTab: 'channels',
-        antiPopup: true
+        activeTab: 'channels'
       };
 
-      var frame = document.getElementById('player-frame');
       var loadingOverlay = document.getElementById('loading-overlay');
       var loadingTitle = document.getElementById('loading-title');
       var loadingSub = document.getElementById('loading-sub');
@@ -278,15 +266,6 @@
       var headChannel = document.getElementById('head-channel');
       var headSlug = document.getElementById('head-slug');
       var drawerBody = document.getElementById('drawer-body');
-
-      function isSafePlayerUrl(url) {
-        try {
-          var u = new URL(url);
-          return u.protocol === 'https:' && /(^|\.)northlive\.lol$/i.test(u.hostname);
-        } catch (e) {
-          return false;
-        }
-      }
 
       function setMenuOpen(open) {
         state.menuOpen = Boolean(open);
@@ -312,6 +291,10 @@
           return true;
         }
         return false;
+      };
+
+      window.__onPlayerReady = function () {
+        loadingOverlay.classList.add('hidden');
       };
 
       function showLoading(name, slug) {
@@ -413,20 +396,17 @@
       window.__onChannelResolved = function (jsonText) {
         try {
           var data = JSON.parse(jsonText);
-          if (!data || !data.success || !isSafePlayerUrl(data.playerUrl)) {
+          if (!data || !data.success) {
             showError((data && data.error) || 'Flux introuvable.');
             return;
           }
           state.slug = data.channel.slug;
           state.channelName = data.channel.name;
-          state.playerUrl = data.playerUrl;
           state.variants = Array.isArray(data.variants) ? data.variants : [];
 
           headChannel.textContent = state.channelName;
           headSlug.textContent = state.slug;
           menuTrigger.textContent = 'Menu TV · ' + state.channelName;
-
-          frame.src = state.playerUrl;
           if (state.menuOpen) renderDrawerBody();
         } catch (e) {
           showError('Erreur de lecture de la réponse serveur.');
@@ -451,12 +431,6 @@
           showError('Pont natif Android indisponible.');
         }
       }
-
-      frame.addEventListener('load', function () {
-        if (frame.src && frame.src !== 'about:blank') {
-          loadingOverlay.classList.add('hidden');
-        }
-      });
 
       document.getElementById('menu-trigger').addEventListener('click', function () { setMenuOpen(true); });
       document.getElementById('close-menu-btn').addEventListener('click', function () { setMenuOpen(false); });

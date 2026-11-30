@@ -1,9 +1,17 @@
 package com.regiesport.tv
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -14,6 +22,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -29,13 +38,14 @@ import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var webView: WebView
+    private lateinit var playerWebView: WebView
+    private lateinit var menuWebView: WebView
     private val executor = Executors.newCachedThreadPool()
 
     companion object {
-        private const val LOCAL_TV_URL = "https://appassets.androidplatform.net/assets/tv.html"
+        private const val LOCAL_MENU_URL = "https://appassets.androidplatform.net/assets/tv.html"
 
-        // Desktop Linux UA prevents northlive.lol from detecting Android/Mobile and forcing video.muted = true
+        // Desktop Linux UA prevents northlive.lol from detecting Android/Mobile and muting audio
         private const val DESKTOP_PLAYER_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -83,6 +93,51 @@ class MainActivity : AppCompatActivity() {
             "outbrain.com",
             "criteo.com"
         )
+
+        private const val FORCE_AUDIO_JS = """
+            (function(){
+              try{
+                var d=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'muted');
+                if(d&&d.set){
+                  Object.defineProperty(HTMLMediaElement.prototype,'muted',{
+                    get:function(){return false;},
+                    set:function(){d.set.call(this,false);},
+                    configurable:true
+                  });
+                }
+              }catch(e){}
+              function forceOn(v){
+                if(!v)return;
+                try{
+                  v.muted=false;
+                  v.defaultMuted=false;
+                  v.removeAttribute('muted');
+                  if(v.volume<1)v.volume=1;
+                }catch(e){}
+              }
+              function cleanUi(){
+                var u=document.getElementById('ui-unmute');if(u)u.remove();
+                var b=document.getElementById('btn-mute');if(b)b.remove();
+                var vs=document.querySelectorAll('video');
+                for(var i=0;i<vs.length;i++)forceOn(vs[i]);
+              }
+              ['loadedmetadata','canplay'].forEach(function(ev){
+                document.addEventListener(ev,function(e){
+                  if(e.target&&e.target.tagName==='VIDEO'){
+                    forceOn(e.target);
+                    if(e.target.paused){e.target.play().catch(function(){});}
+                  }
+                },true);
+              });
+              ['play','playing','volumechange'].forEach(function(ev){
+                document.addEventListener(ev,function(e){
+                  if(e.target&&e.target.tagName==='VIDEO')forceOn(e.target);
+                },true);
+              });
+              cleanUi();
+              setInterval(cleanUi, 1000);
+            })();
+        """
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -90,16 +145,22 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        volumeControlStream = AudioManager.STREAM_MUSIC
+        requestMediaAudioFocus()
         hideSystemUI()
 
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
-        webView = WebView(this).apply {
-            setBackgroundColor(android.graphics.Color.BLACK)
-            isFocusable = true
-            isFocusableInTouchMode = true
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+
+        // Bottom WebView: loads northlive.lol directly as top-level document (no cross-origin iframe audio restriction)
+        playerWebView = WebView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isFocusable = false
 
             settings.apply {
                 javaScriptEnabled = true
@@ -118,8 +179,6 @@ class MainActivity : AppCompatActivity() {
                 setAcceptThirdPartyCookies(this@apply, true)
             }
 
-            addJavascriptInterface(RegieBridge(), "RegieBridge")
-
             webChromeClient = object : WebChromeClient() {
                 override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                     super.onShowCustomView(view, callback)
@@ -133,23 +192,15 @@ class MainActivity : AppCompatActivity() {
                     request: WebResourceRequest?
                 ): WebResourceResponse? {
                     val uri = request?.url ?: return null
-                    val host = uri.host?.lowercase() ?: ""
-
-                    if (host == "appassets.androidplatform.net") {
-                        return assetLoader.shouldInterceptRequest(uri)
-                    }
-
                     if (isBlockedAdRequest(uri, request)) {
                         return emptyBlockedResponse(uri, request)
                     }
-
                     if (isNorthlivePlayerHtmlRequest(uri, request)) {
                         val patched = fetchAndPatchNorthlivePlayer(uri.toString())
                         if (patched != null) {
                             return patched
                         }
                     }
-
                     return super.shouldInterceptRequest(view, request)
                 }
 
@@ -160,12 +211,101 @@ class MainActivity : AppCompatActivity() {
                     val uri = request?.url ?: return true
                     return !isAllowedUri(uri)
                 }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    view?.evaluateJavascript(FORCE_AUDIO_JS, null)
+                    simulateUserActivation(view)
+                    menuWebView.evaluateJavascript("window.__onPlayerReady && window.__onPlayerReady();", null)
+                }
             }
         }
 
-        setContentView(webView)
-        webView.loadUrl(LOCAL_TV_URL)
-        webView.requestFocus()
+        // Top WebView: transparent Fire TV D-Pad menu overlay
+        menuWebView = WebView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            isFocusable = true
+            isFocusableInTouchMode = true
+
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                setSupportMultipleWindows(false)
+                javaScriptCanOpenWindowsAutomatically = false
+            }
+
+            addJavascriptInterface(RegieBridge(), "RegieBridge")
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    val uri = request?.url ?: return null
+                    if (uri.host == "appassets.androidplatform.net") {
+                        return assetLoader.shouldInterceptRequest(uri)
+                    }
+                    return emptyBlockedResponse(uri, request)
+                }
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val uri = request?.url ?: return true
+                    return uri.host != "appassets.androidplatform.net"
+                }
+            }
+        }
+
+        root.addView(
+            playerWebView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            menuWebView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        setContentView(root)
+        menuWebView.loadUrl(LOCAL_MENU_URL)
+        menuWebView.requestFocus()
+    }
+
+    private fun requestMediaAudioFocus() {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build()
+            val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .build()
+            am.requestAudioFocus(focusReq)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        }
+    }
+
+    private fun simulateUserActivation(target: WebView?) {
+        target ?: return
+        val now = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 4f, 4f, 0)
+        val up = MotionEvent.obtain(now, now + 20, MotionEvent.ACTION_UP, 4f, 4f, 0)
+        target.dispatchTouchEvent(down)
+        target.dispatchTouchEvent(up)
+        down.recycle()
+        up.recycle()
     }
 
     private fun isNorthlivePlayerHtmlRequest(uri: Uri, request: WebResourceRequest): Boolean {
@@ -173,7 +313,8 @@ class MainActivity : AppCompatActivity() {
         val host = uri.host?.lowercase() ?: return false
         if (!(host == "northlive.lol" || host.endsWith(".northlive.lol"))) return false
         val full = uri.toString().lowercase()
-        return full.contains("route=tv/") && full.contains("/player")
+        if (full.contains("tv_proxy.php") || full.endsWith(".js") || full.endsWith(".css")) return false
+        return full.contains("/player") || (full.contains("route=tv/") && full.contains("player"))
     }
 
     private fun fetchAndPatchNorthlivePlayer(urlStr: String): WebResourceResponse? {
@@ -203,44 +344,7 @@ class MainActivity : AppCompatActivity() {
             val rawHtml = conn.inputStream.bufferedReader().use { it.readText() }
             val forceAudioPatch = """
                 <style>#ui-unmute,#btn-mute,.vol-group{display:none!important;visibility:hidden!important;pointer-events:none!important}</style>
-                <script>(function(){
-                  try{
-                    var d=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'muted');
-                    if(d&&d.set){
-                      Object.defineProperty(HTMLMediaElement.prototype,'muted',{
-                        get:function(){return false;},
-                        set:function(){d.set.call(this,false);},
-                        configurable:true
-                      });
-                    }
-                  }catch(e){}
-                  function forceOn(v){
-                    if(!v)return;
-                    try{
-                      v.muted=false;
-                      v.defaultMuted=false;
-                      v.removeAttribute('muted');
-                      if(v.volume===0)v.volume=1;
-                    }catch(e){}
-                  }
-                  function cleanUi(){
-                    var u=document.getElementById('ui-unmute');if(u)u.remove();
-                    var b=document.getElementById('btn-mute');if(b)b.remove();
-                    var vs=document.querySelectorAll('video');
-                    for(var i=0;i<vs.length;i++)forceOn(vs[i]);
-                  }
-                  ['loadedmetadata','canplay','play','playing','volumechange'].forEach(function(ev){
-                    document.addEventListener(ev,function(e){
-                      if(e.target&&e.target.tagName==='VIDEO')forceOn(e.target);
-                    },true);
-                  });
-                  if(document.readyState==='loading'){
-                    document.addEventListener('DOMContentLoaded',cleanUi);
-                  }else{
-                    cleanUi();
-                  }
-                  new MutationObserver(cleanUi).observe(document.documentElement,{childList:true,subtree:true});
-                })();</script>
+                <script>$FORCE_AUDIO_JS</script>
             """.trimIndent()
 
             val patchedHtml = when {
@@ -284,7 +388,6 @@ class MainActivity : AppCompatActivity() {
             return false
         }
 
-        // Block any unknown third-party scripts, iframes, or documents (future ad networks)
         val dest = request.requestHeaders["Sec-Fetch-Dest"]?.lowercase()
             ?: request.requestHeaders["sec-fetch-dest"]?.lowercase()
         if (dest == "script" || dest == "iframe" || dest == "document" || dest == "frame" || dest == "object") {
@@ -317,7 +420,7 @@ class MainActivity : AppCompatActivity() {
         fun resolveChannel(rawSlug: String) {
             val slug = rawSlug.trim().lowercase()
             if (!SLUG_REGEX.matches(slug)) {
-                dispatchToJs(
+                dispatchToMenu(
                     "__onChannelResolved",
                     JSONObject().put("success", false).put("error", "Identifiant de chaîne invalide.").toString()
                 )
@@ -326,7 +429,18 @@ class MainActivity : AppCompatActivity() {
 
             executor.execute {
                 val payload = resolveFromStreamFlix(slug)
-                dispatchToJs("__onChannelResolved", payload.toString())
+                dispatchToMenu("__onChannelResolved", payload.toString())
+                if (payload.optBoolean("success", false)) {
+                    val playerUrl = payload.optString("playerUrl", "")
+                    if (playerUrl.isNotBlank()) {
+                        runOnUiThread {
+                            if (!isDestroyed) {
+                                val extraHeaders = mapOf("Referer" to "https://stream-flix.sbs/")
+                                playerWebView.loadUrl(playerUrl, extraHeaders)
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -334,7 +448,7 @@ class MainActivity : AppCompatActivity() {
         fun loadCatalog() {
             executor.execute {
                 val payload = fetchCatalogFromStreamFlix()
-                dispatchToJs("__onCatalogLoaded", payload.toString())
+                dispatchToMenu("__onCatalogLoaded", payload.toString())
             }
         }
     }
@@ -485,17 +599,28 @@ class MainActivity : AppCompatActivity() {
             if (uri.scheme != "https" || !(host == "northlive.lol" || host.endsWith(".northlive.lol"))) {
                 return ""
             }
-            trimmed
+            val pathMatch = Regex("^/api/v1/tv/([^/]+)/player/?$", RegexOption.IGNORE_CASE)
+                .find(uri.path ?: "")
+            if (pathMatch != null) {
+                val slug = Uri.decode(pathMatch.groupValues[1])
+                uri.buildUpon()
+                    .path("/api/v1/index.php")
+                    .appendQueryParameter("route", "tv/$slug/player")
+                    .build()
+                    .toString()
+            } else {
+                trimmed
+            }
         } catch (_: Exception) {
             ""
         }
     }
 
-    private fun dispatchToJs(fnName: String, jsonPayload: String) {
+    private fun dispatchToMenu(fnName: String, jsonPayload: String) {
         val quoted = JSONObject.quote(jsonPayload)
         runOnUiThread {
             if (!isDestroyed) {
-                webView.evaluateJavascript("window.$fnName && window.$fnName($quoted);", null)
+                menuWebView.evaluateJavascript("window.$fnName && window.$fnName($quoted);", null)
             }
         }
     }
@@ -518,11 +643,18 @@ class MainActivity : AppCompatActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_MENU) {
-            webView.evaluateJavascript("window.__toggleFireTvMenu && window.__toggleFireTvMenu();", null)
+            menuWebView.evaluateJavascript("window.__toggleFireTvMenu && window.__toggleFireTvMenu();", null)
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+            playerWebView.evaluateJavascript(
+                "(function(){var v=document.querySelector('video');if(v){v.muted=false;v.volume=1;v.paused?v.play():v.pause();}})();",
+                null
+            )
             return true
         }
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            webView.evaluateJavascript(
+            menuWebView.evaluateJavascript(
                 "(function(){ return window.__closeFireTvMenuIfOpen ? window.__closeFireTvMenuIfOpen() : false; })();"
             ) { result ->
                 if (result != "true") {
@@ -541,7 +673,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         executor.shutdownNow()
-        webView.destroy()
+        menuWebView.destroy()
+        playerWebView.destroy()
         super.onDestroy()
     }
 }
