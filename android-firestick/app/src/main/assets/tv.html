@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Régie Sport TV — Fire TV</title>
+  <style>
+    :root {
+      --bg: #090A0F;
+      --panel: #0D0F16;
+      --card: #131622;
+      --border: rgba(255, 255, 255, 0.1);
+      --accent: #E11D48;
+      --text: #F4F4F5;
+      --muted: #A1A1AA;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      user-select: none;
+    }
+    #app { position: fixed; inset: 0; background: #000; }
+    #player-frame {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border: 0;
+      background: #000;
+    }
+    .overlay-center {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      background: rgba(9, 10, 15, 0.94);
+      z-index: 15;
+      padding: 24px;
+      text-align: center;
+    }
+    .hidden { display: none !important; }
+    .spinner {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.12);
+      border-top-color: var(--accent);
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .topbar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      padding: 20px 24px;
+      z-index: 25;
+      pointer-events: none;
+    }
+    .menu-trigger {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 48px;
+      padding: 0 18px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(9, 10, 15, 0.82);
+      color: #fff;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .menu-trigger:focus-visible, button:focus-visible {
+      outline: 2px solid #fff;
+      outline-offset: 2px;
+      border-color: var(--accent);
+    }
+    .drawer-backdrop {
+      position: absolute;
+      inset: 0;
+      z-index: 40;
+      display: flex;
+      background: rgba(0, 0, 0, 0.68);
+    }
+    .drawer {
+      width: min(420px, 90vw);
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+    }
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .drawer-title { font-size: 16px; font-weight: 700; }
+    .drawer-sub { font-size: 12px; color: var(--muted); margin-top: 2px; font-family: monospace; }
+    .close-btn {
+      min-width: 44px;
+      min-height: 44px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #181B28;
+      color: #fff;
+      font-size: 16px;
+      cursor: pointer;
+    }
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      padding: 10px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+    }
+    .tab-btn {
+      min-height: 44px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab-btn.active { background: var(--accent); color: #fff; }
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .list-btn {
+      width: 100%;
+      min-height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+    }
+    .list-btn.active {
+      border-color: rgba(225, 29, 72, 0.7);
+      background: rgba(225, 29, 72, 0.16);
+    }
+    .item-main { min-width: 0; flex: 1; }
+    .item-title {
+      font-size: 14px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .item-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .item-tag { font-size: 12px; color: var(--muted); font-family: monospace; flex-shrink: 0; }
+    .drawer-foot {
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .btn-primary {
+      min-height: 48px;
+      padding: 0 22px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <iframe
+      id="player-frame"
+      title="Lecteur Régie Sport TV"
+      sandbox="allow-scripts allow-same-origin allow-presentation"
+      allow="autoplay *; encrypted-media *; picture-in-picture *; fullscreen *"
+      allowfullscreen
+      referrerpolicy="origin"
+    ></iframe>
+
+    <div id="loading-overlay" class="overlay-center">
+      <div class="spinner"></div>
+      <div id="loading-title" style="font-size:16px;font-weight:600;">Connexion à CANAL+ SPORT FHD…</div>
+      <div id="loading-sub" style="font-size:12px;color:#A1A1AA;font-family:monospace;">canal-sport-fhd-b</div>
+    </div>
+
+    <div id="error-overlay" class="overlay-center hidden">
+      <div style="font-size:18px;font-weight:700;">Flux momentanément indisponible</div>
+      <div id="error-text" style="font-size:14px;color:#A1A1AA;max-width:420px;"></div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;justify-content:center;">
+        <button type="button" class="btn-primary" id="retry-btn">Réessayer</button>
+        <button type="button" class="close-btn" style="padding:0 18px;" id="error-menu-btn">Menu TV</button>
+      </div>
+    </div>
+
+    <div class="topbar" id="topbar">
+      <button type="button" class="menu-trigger" id="menu-trigger">Menu TV · CANAL+ SPORT FHD</button>
+    </div>
+
+    <div id="drawer-backdrop" class="drawer-backdrop hidden">
+      <div class="drawer" id="drawer">
+        <div class="drawer-head">
+          <div style="min-width:0;flex:1;">
+            <div class="drawer-title" id="head-channel">CANAL+ SPORT FHD</div>
+            <div class="drawer-sub" id="head-slug">canal-sport-fhd-b</div>
+          </div>
+          <button type="button" class="close-btn" id="close-menu-btn" aria-label="Fermer">✕</button>
+        </div>
+
+        <div class="tabs">
+          <button type="button" class="tab-btn active" data-tab="channels">Chaînes</button>
+          <button type="button" class="tab-btn" data-tab="servers">Serveurs</button>
+          <button type="button" class="tab-btn" data-tab="options">Options</button>
+        </div>
+
+        <div class="drawer-body" id="drawer-body"></div>
+
+        <div class="drawer-foot">
+          Télécommande : Flèches pour naviguer · OK pour valider · Retour pour masquer
+        </div>
+      </div>
+      <div style="flex:1;" id="backdrop-tap"></div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var DEFAULT_SLUG = 'canal-sport-fhd-b';
+      var state = {
+        slug: DEFAULT_SLUG,
+        channelName: 'CANAL+ SPORT FHD',
+        playerUrl: '',
+        variants: [],
+        channels: [
+          { slug: 'canal-sport-fhd-b', name: 'CANAL+ SPORT FHD', categoryLabel: 'Sport', country: 'France' }
+        ],
+        menuOpen: false,
+        activeTab: 'channels',
+        antiPopup: true
+      };
+
+      var frame = document.getElementById('player-frame');
+      var loadingOverlay = document.getElementById('loading-overlay');
+      var loadingTitle = document.getElementById('loading-title');
+      var loadingSub = document.getElementById('loading-sub');
+      var errorOverlay = document.getElementById('error-overlay');
+      var errorText = document.getElementById('error-text');
+      var topbar = document.getElementById('topbar');
+      var menuTrigger = document.getElementById('menu-trigger');
+      var backdrop = document.getElementById('drawer-backdrop');
+      var headChannel = document.getElementById('head-channel');
+      var headSlug = document.getElementById('head-slug');
+      var drawerBody = document.getElementById('drawer-body');
+
+      function isSafePlayerUrl(url) {
+        try {
+          var u = new URL(url);
+          return u.protocol === 'https:' && /(^|\.)northlive\.lol$/i.test(u.hostname);
+        } catch (e) {
+          return false;
+        }
+      }
+
+      function setMenuOpen(open) {
+        state.menuOpen = Boolean(open);
+        backdrop.classList.toggle('hidden', !state.menuOpen);
+        topbar.classList.toggle('hidden', state.menuOpen);
+        if (state.menuOpen) {
+          renderDrawerBody();
+          var first = drawerBody.querySelector('button');
+          if (first) first.focus();
+        } else {
+          menuTrigger.focus();
+        }
+      }
+
+      window.__toggleFireTvMenu = function () {
+        setMenuOpen(!state.menuOpen);
+        return true;
+      };
+
+      window.__closeFireTvMenuIfOpen = function () {
+        if (state.menuOpen) {
+          setMenuOpen(false);
+          return true;
+        }
+        return false;
+      };
+
+      function showLoading(name, slug) {
+        loadingTitle.textContent = 'Connexion à ' + name + '…';
+        loadingSub.textContent = slug;
+        loadingOverlay.classList.remove('hidden');
+        errorOverlay.classList.add('hidden');
+      }
+
+      function showError(msg) {
+        loadingOverlay.classList.add('hidden');
+        errorText.textContent = msg;
+        errorOverlay.classList.remove('hidden');
+      }
+
+      function renderDrawerBody() {
+        drawerBody.textContent = '';
+
+        if (state.activeTab === 'channels') {
+          state.channels.forEach(function (ch) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            var isCurrent = ch.slug === state.slug || (state.slug.indexOf('canal-sport') === 0 && ch.slug === DEFAULT_SLUG);
+            btn.className = 'list-btn' + (isCurrent ? ' active' : '');
+
+            var main = document.createElement('div');
+            main.className = 'item-main';
+            var t = document.createElement('div');
+            t.className = 'item-title';
+            t.textContent = ch.name;
+            var s = document.createElement('div');
+            s.className = 'item-sub';
+            s.textContent = (ch.categoryLabel || 'Sport') + ' · ' + (ch.country || 'France');
+            main.appendChild(t);
+            main.appendChild(s);
+
+            var tag = document.createElement('span');
+            tag.className = 'item-tag';
+            tag.textContent = isCurrent ? 'EN COURS' : 'LIRE';
+
+            btn.appendChild(main);
+            btn.appendChild(tag);
+            btn.addEventListener('click', function () {
+              setMenuOpen(false);
+              loadChannel(ch.slug);
+            });
+            drawerBody.appendChild(btn);
+          });
+          return;
+        }
+
+        if (state.activeTab === 'servers') {
+          var list = state.variants.length ? state.variants : [{ slug: state.slug, label: 'Serveur principal', qualityTag: 'FHD' }];
+          list.forEach(function (v) {
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            var isCurrent = v.slug === state.slug;
+            btn.className = 'list-btn' + (isCurrent ? ' active' : '');
+
+            var main = document.createElement('div');
+            main.className = 'item-main';
+            var t = document.createElement('div');
+            t.className = 'item-title';
+            t.textContent = v.label;
+            main.appendChild(t);
+
+            var tag = document.createElement('span');
+            tag.className = 'item-tag';
+            tag.textContent = v.qualityTag || 'Auto';
+
+            btn.appendChild(main);
+            btn.appendChild(tag);
+            btn.addEventListener('click', function () {
+              setMenuOpen(false);
+              loadChannel(v.slug);
+            });
+            drawerBody.appendChild(btn);
+          });
+          return;
+        }
+
+        var reloadBtn = document.createElement('button');
+        reloadBtn.type = 'button';
+        reloadBtn.className = 'list-btn';
+        var rMain = document.createElement('div');
+        rMain.className = 'item-main';
+        var rTitle = document.createElement('div');
+        rTitle.className = 'item-title';
+        rTitle.textContent = 'Actualiser le flux vidéo';
+        rMain.appendChild(rTitle);
+        reloadBtn.appendChild(rMain);
+        reloadBtn.addEventListener('click', function () {
+          setMenuOpen(false);
+          loadChannel(state.slug);
+        });
+        drawerBody.appendChild(reloadBtn);
+
+        var popupBtn = document.createElement('button');
+        popupBtn.type = 'button';
+        popupBtn.className = 'list-btn';
+        var pMain = document.createElement('div');
+        pMain.className = 'item-main';
+        var pTitle = document.createElement('div');
+        pTitle.className = 'item-title';
+        pTitle.textContent = 'Blocage anti-popups';
+        pMain.appendChild(pTitle);
+        var pTag = document.createElement('span');
+        pTag.className = 'item-tag';
+        pTag.textContent = state.antiPopup ? 'ACTIF' : 'INACTIF';
+        popupBtn.appendChild(pMain);
+        popupBtn.appendChild(pTag);
+        popupBtn.addEventListener('click', function () {
+          state.antiPopup = !state.antiPopup;
+          if (state.antiPopup) {
+            frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation');
+          } else {
+            frame.removeAttribute('sandbox');
+          }
+          if (state.playerUrl) frame.src = state.playerUrl;
+          renderDrawerBody();
+        });
+        drawerBody.appendChild(popupBtn);
+      }
+
+      window.__onChannelResolved = function (jsonText) {
+        try {
+          var data = JSON.parse(jsonText);
+          if (!data || !data.success || !isSafePlayerUrl(data.playerUrl)) {
+            showError((data && data.error) || 'Flux introuvable.');
+            return;
+          }
+          state.slug = data.channel.slug;
+          state.channelName = data.channel.name;
+          state.playerUrl = data.playerUrl;
+          state.variants = Array.isArray(data.variants) ? data.variants : [];
+
+          headChannel.textContent = state.channelName;
+          headSlug.textContent = state.slug;
+          menuTrigger.textContent = 'Menu TV · ' + state.channelName;
+
+          frame.src = state.playerUrl;
+          if (state.menuOpen) renderDrawerBody();
+        } catch (e) {
+          showError('Erreur de lecture de la réponse serveur.');
+        }
+      };
+
+      window.__onCatalogLoaded = function (jsonText) {
+        try {
+          var data = JSON.parse(jsonText);
+          if (data && data.success && Array.isArray(data.all) && data.all.length > 0) {
+            state.channels = data.all;
+            if (state.menuOpen && state.activeTab === 'channels') renderDrawerBody();
+          }
+        } catch (e) {}
+      };
+
+      function loadChannel(slug) {
+        showLoading(state.channelName, slug);
+        if (window.RegieBridge && typeof window.RegieBridge.resolveChannel === 'function') {
+          window.RegieBridge.resolveChannel(slug);
+        } else {
+          showError('Pont natif Android indisponible.');
+        }
+      }
+
+      frame.addEventListener('load', function () {
+        if (frame.src && frame.src !== 'about:blank') {
+          loadingOverlay.classList.add('hidden');
+        }
+      });
+
+      document.getElementById('menu-trigger').addEventListener('click', function () { setMenuOpen(true); });
+      document.getElementById('close-menu-btn').addEventListener('click', function () { setMenuOpen(false); });
+      document.getElementById('backdrop-tap').addEventListener('click', function () { setMenuOpen(false); });
+      document.getElementById('retry-btn').addEventListener('click', function () { loadChannel(state.slug); });
+      document.getElementById('error-menu-btn').addEventListener('click', function () { setMenuOpen(true); });
+
+      Array.prototype.forEach.call(document.querySelectorAll('.tab-btn'), function (tabBtn) {
+        tabBtn.addEventListener('click', function () {
+          state.activeTab = tabBtn.getAttribute('data-tab');
+          Array.prototype.forEach.call(document.querySelectorAll('.tab-btn'), function (b) {
+            b.classList.toggle('active', b === tabBtn);
+          });
+          renderDrawerBody();
+        });
+      });
+
+      window.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setMenuOpen(!state.menuOpen);
+          return;
+        }
+        if (!state.menuOpen && e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setMenuOpen(true);
+          return;
+        }
+        if (state.menuOpen && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+          var btns = Array.prototype.slice.call(drawerBody.querySelectorAll('button'));
+          if (!btns.length) return;
+          var idx = btns.indexOf(document.activeElement);
+          e.preventDefault();
+          if (e.key === 'ArrowDown') {
+            btns[idx < 0 ? 0 : (idx + 1) % btns.length].focus();
+          } else {
+            btns[idx <= 0 ? btns.length - 1 : idx - 1].focus();
+          }
+        }
+      });
+
+      loadChannel(DEFAULT_SLUG);
+      if (window.RegieBridge && typeof window.RegieBridge.loadCatalog === 'function') {
+        window.RegieBridge.loadCatalog();
+      }
+    })();
+  </script>
+</body>
+</html>

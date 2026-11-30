@@ -1,0 +1,6 @@
+{
+  "name": "Régie Sport TV",
+  "description": "Lecteur TV en direct pour Canal+ Sport FHD et les chaînes sportives StreamFlix.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
