@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -54,9 +54,28 @@ export function FireTvMode({
 }: FireTvModeProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<TvTab>('channels');
+  const [selectedCategory, setSelectedCategory] = useState<string>('sport');
   const [antiPopupMode, setAntiPopupMode] = useState(true);
   const [iframeLoaded, setIframeLoaded] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  const categories = useMemo(() => {
+    const counts = new Map<string, { id: string; label: string; count: number }>();
+    for (const ch of channels) {
+      const id = ch.categoryId || 'autres';
+      const label = ch.categoryLabel || 'Autres chaînes';
+      const prev = counts.get(id);
+      if (prev) prev.count += 1;
+      else counts.set(id, { id, label, count: 1 });
+    }
+    return [{ id: 'all', label: 'Toutes', count: channels.length }, ...counts.values()];
+  }, [channels]);
+
+  const filteredChannels = useMemo(() => {
+    if (selectedCategory === 'all') return channels;
+    const subset = channels.filter((ch) => (ch.categoryId || 'autres') === selectedCategory);
+    return subset.length > 0 ? subset : channels;
+  }, [channels, selectedCategory]);
 
   const menuPanelRef = useRef<HTMLDivElement>(null);
   const menuToggleBtnRef = useRef<HTMLButtonElement>(null);
@@ -241,6 +260,16 @@ export function FireTvMode({
                   />
                 </div>
                 <div className="min-w-0">
+                  <div className="mb-1 flex items-center gap-1.5">
+                    <img
+                      src="/assets/aistudio/image_7e01d770.png"
+                      alt="JEMFLiX"
+                      className="h-4 w-auto object-contain select-none mix-blend-lighten"
+                    />
+                    <span className="font-display text-[11px] font-bold tracking-wider text-zinc-300">
+                      TV
+                    </span>
+                  </div>
                   <p className="truncate font-display text-base font-bold text-white">
                     {channelName}
                   </p>
@@ -289,7 +318,26 @@ export function FireTvMode({
             <div className="flex-1 overflow-y-auto p-3 space-y-2">
               {activeTab === 'channels' && (
                 <>
-                  {channels.map((ch, idx) => {
+                  {categories.length > 2 && (
+                    <div className="mb-2 flex flex-wrap gap-1.5 pb-1">
+                      {categories.map((cat) => (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          data-tv-item="true"
+                          onClick={() => setSelectedCategory(cat.id)}
+                          className={`min-h-9 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+                            selectedCategory === cat.id
+                              ? 'border-rose-500/70 bg-rose-600 text-white'
+                              : 'border-white/10 bg-[#121520] text-zinc-300 hover:bg-zinc-800'
+                          }`}
+                        >
+                          {cat.label} ({cat.count})
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {filteredChannels.map((ch, idx) => {
                     const isCurrent =
                       ch.slug === activeSlug ||
                       (activeSlug.startsWith('canal-sport') && ch.slug === 'canal-sport-fhd-b');

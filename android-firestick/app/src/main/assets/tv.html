@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Régie Sport TV — Menu Fire TV</title>
+  <title>JEMFLiX TV — Menu Fire TV</title>
   <style>
     :root {
       --bg: #090A0F;
@@ -59,8 +59,10 @@
       top: 0;
       left: 0;
       right: 0;
-      padding: 20px 24px;
+      padding: 18px 24px;
       z-index: 25;
+      display: flex;
+      justify-content: center;
       pointer-events: none;
     }
     .menu-trigger {
@@ -146,6 +148,28 @@
       flex-direction: column;
       gap: 8px;
     }
+    .cat-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .cat-btn {
+      min-height: 36px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .cat-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
     .list-btn {
       width: 100%;
       min-height: 54px;
@@ -219,6 +243,10 @@
       <div class="drawer" id="drawer">
         <div class="drawer-head">
           <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
+              <img src="https://appassets.androidplatform.net/assets/jemflix_logo.png" alt="JEMFLiX TV" style="height:22px;width:auto;object-fit:contain;" />
+              <span style="font-size:12px;font-weight:700;letter-spacing:0.06em;color:#E4E4E7;">TV</span>
+            </div>
             <div class="drawer-title" id="head-channel">CANAL+ SPORT FHD</div>
             <div class="drawer-sub" id="head-slug">canal-sport-fhd-b</div>
           </div>
@@ -249,10 +277,11 @@
         channelName: 'CANAL+ SPORT FHD',
         variants: [],
         channels: [
-          { slug: 'canal-sport-fhd-b', name: 'CANAL+ SPORT FHD', categoryLabel: 'Sport', country: 'France' }
+          { slug: 'canal-sport-fhd-b', name: 'CANAL+ SPORT FHD', categoryId: 'sport', categoryLabel: 'Sport', country: 'France' }
         ],
         menuOpen: false,
-        activeTab: 'channels'
+        activeTab: 'channels',
+        selectedCategory: 'sport'
       };
 
       var loadingOverlay = document.getElementById('loading-overlay');
@@ -314,7 +343,43 @@
         drawerBody.textContent = '';
 
         if (state.activeTab === 'channels') {
+          var catsMap = {};
+          var catsList = [{ id: 'all', label: 'Toutes', count: state.channels.length }];
           state.channels.forEach(function (ch) {
+            var cid = ch.categoryId || 'autres';
+            var clabel = ch.categoryLabel || 'Autres chaînes';
+            if (!catsMap[cid]) {
+              catsMap[cid] = { id: cid, label: clabel, count: 0 };
+              catsList.push(catsMap[cid]);
+            }
+            catsMap[cid].count += 1;
+          });
+
+          if (catsList.length > 2) {
+            var catBar = document.createElement('div');
+            catBar.className = 'cat-bar';
+            catsList.forEach(function (cat) {
+              var cBtn = document.createElement('button');
+              cBtn.type = 'button';
+              cBtn.className = 'cat-btn' + (state.selectedCategory === cat.id ? ' active' : '');
+              cBtn.textContent = cat.label + ' (' + cat.count + ')';
+              cBtn.addEventListener('click', function () {
+                state.selectedCategory = cat.id;
+                renderDrawerBody();
+              });
+              catBar.appendChild(cBtn);
+            });
+            drawerBody.appendChild(catBar);
+          }
+
+          var visibleChannels = state.selectedCategory === 'all'
+            ? state.channels
+            : state.channels.filter(function (ch) {
+                return (ch.categoryId || 'autres') === state.selectedCategory;
+              });
+          if (!visibleChannels.length) visibleChannels = state.channels;
+
+          visibleChannels.forEach(function (ch) {
             var btn = document.createElement('button');
             btn.type = 'button';
             var isCurrent = ch.slug === state.slug || (state.slug.indexOf('canal-sport') === 0 && ch.slug === DEFAULT_SLUG);

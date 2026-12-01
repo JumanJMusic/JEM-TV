@@ -30,4 +30,5 @@ export interface TvCatalogResponse {
   sport: TvChannel[];
   featured: TvChannel[];
   all: TvChannel[];
+  addedFrancophoneCount?: number;
 }

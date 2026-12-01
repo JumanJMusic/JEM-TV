@@ -34,6 +34,7 @@ import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.Normalizer
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -483,32 +484,119 @@ class MainActivity : AppCompatActivity() {
             .put("variants", variants)
     }
 
+    private fun isFrancophoneCountry(country: String): Boolean {
+        return Regex(
+            "^(france(\\s|$)|polyn[eé]sie|belgique|suisse|canada|monaco)",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(country.trim())
+    }
+
+    private fun normalizeChannelName(name: String): String {
+        val noAccents = Normalizer.normalize(name.lowercase(), Normalizer.Form.NFD)
+            .replace(Regex("[\\u0300-\\u036f]"), "")
+        return noAccents
+            .replace(Regex("\\[[^\\]]*\\]"), " ")
+            .replace(Regex("\\((event only|fhd|uhd|hd|4k|sd|fr|be|ch|ca|mc)\\)", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("\\b(fhd|uhd|hd|4k|sd|hevc|vip|live|during|events|only)\\b", RegexOption.IGNORE_CASE), " ")
+            .replace("+", "plus")
+            .replace(Regex("[^a-z0-9]+"), "")
+    }
+
+    private fun scoreChannelQuality(obj: JSONObject): Int {
+        val n = obj.optString("name", "").lowercase()
+        val s = obj.optString("slug", "").lowercase()
+        var score = 0
+        if (s == "canal-sport-fhd-b") score += 1000
+        if (Regex("\\b(4k|uhd)\\b").containsMatchIn(n) || s.contains("-4k") || s.contains("uhd")) {
+            score += 40
+        } else if (Regex("\\bfhd\\b").containsMatchIn(n) || s.contains("-fhd")) {
+            score += 30
+        } else if (Regex("\\bhd\\b").containsMatchIn(n) || s.contains("-hd")) {
+            score += 20
+        } else if (Regex("\\bsd\\b").containsMatchIn(n) || s.contains("-sd")) {
+            score -= 20
+        }
+        if (Regex("event only|live during events", RegexOption.IGNORE_CASE).containsMatchIn(n)) {
+            score -= 50
+        }
+        if (obj.optString("logo", "").isNotBlank()) score += 10
+        if (s.endsWith("-b")) score += 5
+        return score
+    }
+
+    private fun toChannelJson(obj: JSONObject): JSONObject {
+        val slug = obj.optString("slug")
+        return JSONObject()
+            .put("slug", slug)
+            .put("name", obj.optString("name", slug))
+            .put("country", obj.optString("country", "France").ifBlank { "France" })
+            .put("categoryId", obj.optString("categoryId", "autres").ifBlank { "autres" })
+            .put("categoryLabel", obj.optString("categoryLabel", "Autres chaînes").ifBlank { "Autres chaînes" })
+    }
+
     private fun fetchCatalogFromStreamFlix(): JSONObject {
         val sportJson = fetchJsonWithFallback("/api/live-tv/categories/sport")
         val catalogJson = fetchJsonWithFallback("/api/live-tv/catalog")
+        val categoriesObj = catalogJson?.optJSONObject("categories")
 
         val merged = JSONArray()
-        val seen = HashSet<String>()
+        val seenSlugs = HashSet<String>()
+        val seenNorms = HashSet<String>()
 
-        fun appendList(arr: JSONArray?) {
+        fun appendPriority(arr: JSONArray?) {
             if (arr == null) return
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val slug = obj.optString("slug")
-                if (slug.isNotBlank() && SLUG_REGEX.matches(slug) && seen.add(slug)) {
-                    merged.put(
-                        JSONObject()
-                            .put("slug", slug)
-                            .put("name", obj.optString("name", slug))
-                            .put("country", obj.optString("country", "France"))
-                            .put("categoryLabel", obj.optString("categoryLabel", "Sport"))
-                    )
-                }
+                if (slug.isBlank() || !SLUG_REGEX.matches(slug) || !seenSlugs.add(slug)) continue
+                val norm = normalizeChannelName(obj.optString("name", slug))
+                if (norm.isNotBlank()) seenNorms.add(norm)
+                merged.put(toChannelJson(obj))
             }
         }
 
-        appendList(sportJson?.optJSONArray("channels"))
-        appendList(catalogJson?.optJSONArray("featured"))
+        appendPriority(sportJson?.optJSONArray("channels") ?: categoriesObj?.optJSONArray("sport"))
+        appendPriority(catalogJson?.optJSONArray("featured") ?: categoriesObj?.optJSONArray("featured"))
+
+        if (categoriesObj != null) {
+            val extraOrder = listOf(
+                "generalistes",
+                "cinema",
+                "info",
+                "decouverte",
+                "jeunesse",
+                "musique",
+                "international",
+                "autres"
+            )
+            val extraBestByNorm = LinkedHashMap<String, JSONObject>()
+
+            for (catKey in extraOrder) {
+                val arr = categoriesObj.optJSONArray(catKey) ?: continue
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val slug = obj.optString("slug")
+                    if (slug.isBlank() || !SLUG_REGEX.matches(slug) || seenSlugs.contains(slug)) continue
+                    val country = obj.optString("country", "France")
+                    if (!isFrancophoneCountry(country)) continue
+
+                    val norm = normalizeChannelName(obj.optString("name", slug))
+                    if (norm.isBlank() || seenNorms.contains(norm)) continue
+
+                    val existing = extraBestByNorm[norm]
+                    if (existing == null || scoreChannelQuality(obj) > scoreChannelQuality(existing)) {
+                        extraBestByNorm[norm] = obj
+                    }
+                }
+            }
+
+            for (obj in extraBestByNorm.values) {
+                val slug = obj.optString("slug")
+                if (seenSlugs.add(slug)) {
+                    merged.put(toChannelJson(obj))
+                }
+            }
+        }
 
         return JSONObject()
             .put("success", true)

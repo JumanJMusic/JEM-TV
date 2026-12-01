@@ -1,15 +1,22 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="320dp"
-    android:height="180dp"
-    android:viewportWidth="320"
-    android:viewportHeight="180">
-    <path
-        android:fillColor="#090A0F"
-        android:pathData="M0,0h320v180h-320z" />
-    <path
-        android:fillColor="#E11D48"
-        android:pathData="M24,142h272v6h-272z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M138,52l48,28l-48,28z" />
-</vector>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#090A0F" />
+        </shape>
+    </item>
+    <item android:gravity="center">
+        <bitmap
+            android:gravity="center"
+            android:src="@drawable/jemflix_logo" />
+    </item>
+    <item
+        android:bottom="18dp"
+        android:left="32dp"
+        android:right="32dp"
+        android:gravity="bottom">
+        <shape android:shape="rectangle">
+            <size android:height="4dp" />
+            <solid android:color="#E11D48" />
+        </shape>
+    </item>
+</layer-list>

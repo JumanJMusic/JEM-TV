@@ -2,6 +2,8 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { registerAnimeLabRoutes } from './server/animeLab';
+import { registerHlsTestRoutes } from './server/hlsTestProxy';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -214,6 +216,171 @@ async function extractVariantsFromPlayer(playerUrl: string, currentSlug: string)
   ];
 }
 
+const FRANCOPHONE_COUNTRY_RE =
+  /^(france(\s|$)|polyn[eé]sie|belgique|suisse|canada|monaco)/i;
+
+const EXTRA_CATEGORY_ORDER = [
+  'generalistes',
+  'cinema',
+  'info',
+  'decouverte',
+  'jeunesse',
+  'musique',
+  'international',
+  'autres',
+] as const;
+
+function isFrancophoneChannel(ch: StreamFlixChannel): boolean {
+  const country = String(ch.country || '').trim();
+  return FRANCOPHONE_COUNTRY_RE.test(country);
+}
+
+function normalizeChannelName(name: string): string {
+  return String(name || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\((event only|fhd|uhd|hd|4k|sd|fr|be|ch|ca|mc)\)/gi, ' ')
+    .replace(/\b(fhd|uhd|hd|4k|sd|hevc|vip|live|during|events|only)\b/gi, ' ')
+    .replace(/\+/g, 'plus')
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+function scoreChannelQuality(ch: StreamFlixChannel): number {
+  const n = String(ch.name || '').toLowerCase();
+  const s = String(ch.slug || '').toLowerCase();
+  let score = 0;
+  if (s === DEFAULT_SLUG) score += 1000;
+  if (/\b(4k|uhd)\b/.test(n) || s.includes('-4k') || s.includes('uhd')) score += 40;
+  else if (/\bfhd\b/.test(n) || s.includes('-fhd')) score += 30;
+  else if (/\bhd\b/.test(n) || s.includes('-hd')) score += 20;
+  else if (/\bsd\b/.test(n) || s.includes('-sd')) score -= 20;
+  if (/event only|live during events/i.test(n)) score -= 50;
+  if (ch.logo) score += 10;
+  if (s.endsWith('-b')) score += 5;
+  return score;
+}
+
+function sanitizeLogo(rawLogo?: string | null): string {
+  if (!rawLogo || typeof rawLogo !== 'string') return '';
+  const trimmed = rawLogo.trim();
+  if (LOGO_PATH_REGEX.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') return parsed.toString();
+    if (parsed.protocol === 'http:') {
+      parsed.protocol = 'https:';
+      return parsed.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+interface CachedCatalog {
+  expiresAt: number;
+  payload: {
+    success: true;
+    sport: StreamFlixChannel[];
+    featured: StreamFlixChannel[];
+    all: StreamFlixChannel[];
+    addedFrancophoneCount: number;
+  };
+}
+
+let catalogCache: CachedCatalog | null = null;
+const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function sanitizeChannel(ch: StreamFlixChannel): StreamFlixChannel {
+  return {
+    slug: ch.slug,
+    name: ch.name,
+    country: ch.country || 'France',
+    categoryId: ch.categoryId || 'autres',
+    categoryLabel: ch.categoryLabel || 'Autres chaînes',
+    logo: sanitizeLogo(ch.logo),
+    accent: ch.accent,
+    shortName: ch.shortName,
+  };
+}
+
+async function buildFrancophoneCatalog(): Promise<CachedCatalog['payload']> {
+  const [catalogData, sportData] = await Promise.all([
+    fetchJsonWithFallback('/api/live-tv/catalog'),
+    fetchJsonWithFallback('/api/live-tv/categories/sport'),
+  ]);
+
+  const categoriesObj =
+    catalogData?.categories && typeof catalogData.categories === 'object'
+      ? (catalogData.categories as Record<string, StreamFlixChannel[]>)
+      : {};
+
+  const rawFeatured = Array.isArray(catalogData?.featured)
+    ? (catalogData.featured as StreamFlixChannel[])
+    : Array.isArray(categoriesObj.featured)
+      ? categoriesObj.featured
+      : [];
+
+  const rawSport = Array.isArray(sportData?.channels)
+    ? (sportData.channels as StreamFlixChannel[])
+    : Array.isArray(categoriesObj.sport)
+      ? categoriesObj.sport
+      : [];
+
+  const sport = rawSport
+    .filter((ch) => Boolean(ch?.slug && SLUG_REGEX.test(ch.slug)))
+    .map(sanitizeChannel);
+  const featured = rawFeatured
+    .filter((ch) => Boolean(ch?.slug && SLUG_REGEX.test(ch.slug)))
+    .map(sanitizeChannel);
+
+  const bySlug = new Map<string, StreamFlixChannel>();
+  const byNorm = new Map<string, StreamFlixChannel>();
+
+  for (const ch of [...sport, ...featured]) {
+    if (!bySlug.has(ch.slug)) {
+      bySlug.set(ch.slug, ch);
+    }
+    const norm = normalizeChannelName(ch.name);
+    if (norm && !byNorm.has(norm)) {
+      byNorm.set(norm, ch);
+    }
+  }
+
+  const extraBestByNorm = new Map<string, StreamFlixChannel>();
+  for (const catKey of EXTRA_CATEGORY_ORDER) {
+    const list = categoriesObj[catKey];
+    if (!Array.isArray(list)) continue;
+    for (const rawCh of list) {
+      if (!rawCh?.slug || !SLUG_REGEX.test(rawCh.slug)) continue;
+      if (!isFrancophoneChannel(rawCh)) continue;
+      if (bySlug.has(rawCh.slug)) continue;
+
+      const ch = sanitizeChannel(rawCh);
+      const norm = normalizeChannelName(ch.name);
+      if (!norm || byNorm.has(norm)) continue;
+
+      const existing = extraBestByNorm.get(norm);
+      if (!existing || scoreChannelQuality(ch) > scoreChannelQuality(existing)) {
+        extraBestByNorm.set(norm, ch);
+      }
+    }
+  }
+
+  const extraChannels = Array.from(extraBestByNorm.values());
+  const all = [...bySlug.values(), ...extraChannels];
+
+  return {
+    success: true,
+    sport,
+    featured,
+    all,
+    addedFrancophoneCount: extraChannels.length,
+  };
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -221,6 +388,9 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok' });
   });
+
+  registerHlsTestRoutes(app);
+  registerAnimeLabRoutes(app);
 
   app.get('/api/tv/resolve', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : undefined;
@@ -260,7 +430,7 @@ async function startServer() {
         country: rawChannel?.country || 'France',
         categoryId: rawChannel?.categoryId || 'sport',
         categoryLabel: rawChannel?.categoryLabel || 'Sport',
-        logo: rawChannel?.logo || '',
+        logo: sanitizeLogo(rawChannel?.logo),
         accent: rawChannel?.accent || '#E11D48',
         shortName: rawChannel?.shortName || 'TV',
       };
@@ -283,35 +453,65 @@ async function startServer() {
 
   app.get('/api/tv/catalog', async (_req, res) => {
     try {
-      const [catalogData, sportData] = await Promise.all([
-        fetchJsonWithFallback('/api/live-tv/catalog'),
-        fetchJsonWithFallback('/api/live-tv/categories/sport'),
-      ]);
-
-      const featured = Array.isArray(catalogData?.featured)
-        ? (catalogData.featured as StreamFlixChannel[])
-        : [];
-      const sport = Array.isArray(sportData?.channels)
-        ? (sportData.channels as StreamFlixChannel[])
-        : [];
-
-      const bySlug = new Map<string, StreamFlixChannel>();
-      for (const ch of [...sport, ...featured]) {
-        if (ch && ch.slug && SLUG_REGEX.test(ch.slug) && !bySlug.has(ch.slug)) {
-          bySlug.set(ch.slug, ch);
-        }
+      if (catalogCache && Date.now() < catalogCache.expiresAt && catalogCache.payload.all.length > 0) {
+        res.json(catalogCache.payload);
+        return;
       }
 
-      res.json({
-        success: true,
-        sport,
-        featured,
-        all: Array.from(bySlug.values()),
-      });
+      const payload = await buildFrancophoneCatalog();
+      if (payload.all.length > 0) {
+        catalogCache = {
+          expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+          payload,
+        };
+      }
+
+      res.json(payload);
     } catch {
       res.status(502).json({
         success: false,
         error: 'Impossible de charger le guide des chaînes.',
+      });
+    }
+  });
+
+  app.get('/api/tv/logos', async (_req, res) => {
+    try {
+      const payload =
+        catalogCache && Date.now() < catalogCache.expiresAt && catalogCache.payload.all.length > 0
+          ? catalogCache.payload
+          : await buildFrancophoneCatalog();
+
+      if (payload.all.length > 0 && (!catalogCache || Date.now() >= catalogCache.expiresAt)) {
+        catalogCache = {
+          expiresAt: Date.now() + CATALOG_CACHE_TTL_MS,
+          payload,
+        };
+      }
+
+      const items = payload.all.map((ch) => ({
+        slug: ch.slug,
+        name: ch.name,
+        categoryId: ch.categoryId || 'autres',
+        categoryLabel: ch.categoryLabel || 'Autres chaînes',
+        country: ch.country || 'France',
+        logoUrl: ch.logo
+          ? ch.logo.startsWith('/')
+            ? `https://stream-flix.sbs${ch.logo}`
+            : ch.logo
+          : null,
+      }));
+
+      res.json({
+        success: true,
+        total: items.length,
+        withLogoCount: items.filter((item) => Boolean(item.logoUrl)).length,
+        items,
+      });
+    } catch {
+      res.status(502).json({
+        success: false,
+        error: 'Impossible de récupérer la liste des logos.',
       });
     }
   });
@@ -368,7 +568,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Régie Sport TV listening on http://0.0.0.0:${PORT}`);
+    console.log(`JEMFLiX TV listening on http://0.0.0.0:${PORT}`);
   });
 }
 
