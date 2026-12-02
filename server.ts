@@ -2,8 +2,8 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { registerAnimeLabRoutes } from './server/animeLab';
-import { registerHlsTestRoutes } from './server/hlsTestProxy';
+import { registerAnimeLabRoutes } from './server/animeLab.ts';
+import { registerHlsTestRoutes } from './server/hlsTestProxy.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

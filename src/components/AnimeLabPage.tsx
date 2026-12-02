@@ -112,6 +112,7 @@ export function AnimeLabPage({ standalone = false }: { standalone?: boolean }) {
   const [catalogLang, setCatalogLang] = useState<'vf' | 'all'>('vf');
   const [catalogGenre, setCatalogGenre] = useState<string>('');
   const [catalogPage, setCatalogPage] = useState<number>(1);
+  const [catalogTotalPages, setCatalogTotalPages] = useState<number>(1);
   const [catalogItems, setCatalogItems] = useState<AnimeCatalogItem[]>([]);
   const [catalogHasNext, setCatalogHasNext] = useState<boolean>(false);
   const [catalogLoading, setCatalogLoading] = useState<boolean>(true);
@@ -168,6 +169,7 @@ export function AnimeLabPage({ standalone = false }: { standalone?: boolean }) {
           success?: boolean;
           items?: AnimeCatalogItem[];
           hasNext?: boolean;
+          totalPages?: number;
           error?: string;
         };
         if (!res.ok || !json.success) {
@@ -176,6 +178,7 @@ export function AnimeLabPage({ standalone = false }: { standalone?: boolean }) {
         }
         setCatalogItems(json.items || []);
         setCatalogHasNext(Boolean(json.hasNext));
+        setCatalogTotalPages(Math.max(page, Number(json.totalPages) || 1));
       } catch {
         setCatalogError('Erreur réseau lors du chargement du catalogue.');
       } finally {
@@ -990,6 +993,35 @@ export function AnimeLabPage({ standalone = false }: { standalone?: boolean }) {
             </select>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-[#090A0F] px-4 py-3 shadow-inner">
+            <button
+              type="button"
+              disabled={catalogPage <= 1 || catalogLoading}
+              onClick={() => setCatalogPage((p) => Math.max(1, p - 1))}
+              className="inline-flex h-10 items-center gap-2 rounded-lg border border-white/15 bg-zinc-900 px-4 text-xs font-semibold text-white transition-colors hover:border-rose-500/50 hover:bg-zinc-800 disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+            >
+              <ChevronLeft className="h-4 w-4" />
+              <span>Page précédente</span>
+            </button>
+
+            <div className="inline-flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-600/15 px-4 py-2 font-mono text-sm font-bold text-white tabular-nums">
+              <span className="text-xs font-medium uppercase tracking-wider text-rose-300">Page</span>
+              <span>
+                {catalogPage} / {catalogTotalPages}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              disabled={!catalogHasNext || catalogLoading}
+              onClick={() => setCatalogPage((p) => p + 1)}
+              className="inline-flex h-10 items-center gap-2 rounded-lg bg-rose-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-rose-500 disabled:bg-zinc-900 disabled:text-zinc-500 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+            >
+              <span>Page suivante</span>
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+
           {catalogError && <p className="text-xs text-rose-400">{catalogError}</p>}
 
           {catalogLoading ? (
@@ -1061,28 +1093,6 @@ export function AnimeLabPage({ standalone = false }: { standalone?: boolean }) {
               })}
             </div>
           )}
-
-          <div className="flex items-center justify-between border-t border-white/[0.08] pt-4">
-            <button
-              type="button"
-              disabled={catalogPage <= 1 || catalogLoading}
-              onClick={() => setCatalogPage((p) => Math.max(1, p - 1))}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/10 bg-[#090A0F] px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap shrink-0"
-            >
-              <ChevronLeft className="h-4 w-4" />
-              <span>Page précédente</span>
-            </button>
-            <span className="font-mono text-xs text-zinc-400 tabular-nums">Page {catalogPage}</span>
-            <button
-              type="button"
-              disabled={!catalogHasNext || catalogLoading}
-              onClick={() => setCatalogPage((p) => p + 1)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/10 bg-[#090A0F] px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap shrink-0"
-            >
-              <span>Page suivante</span>
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
         </section>
       </main>
     </div>

@@ -54,7 +54,10 @@ interface AnimeStreamSession {
   assetOrder: string[];
 }
 
-const catalogCache = new Map<string, { expiresAt: number; items: AnimeCatalogItem[]; hasNext: boolean }>();
+const catalogCache = new Map<
+  string,
+  { expiresAt: number; items: AnimeCatalogItem[]; hasNext: boolean; totalPages: number }
+>();
 const animeDetailCache = new Map<
   string,
   {
@@ -263,7 +266,7 @@ async function fetchSingleTypeCatalog(
   page: number,
   langFilter: CatalogLangFilter,
   genre: string
-): Promise<{ items: AnimeCatalogItem[]; hasNext: boolean }> {
+): Promise<{ items: AnimeCatalogItem[]; hasNext: boolean; totalPages: number }> {
   const url = new URL(`${ANIME_BASE}/catalogue/`);
   url.searchParams.append('type[]', catalogType);
   if (langFilter === 'vf') url.searchParams.append('langue[]', 'VF');
@@ -300,8 +303,14 @@ async function fetchSingleTypeCatalog(
     items.push({ slug, title, poster, hasVf, hasVostfr, kind });
   }
 
-  const hasNext = text.includes(`page=${page + 1}`);
-  return { items, hasNext };
+  const pagBlock = text.match(/id="list_pagination"[\s\S]{0,6000}?<\/nav>/i)?.[0] || '';
+  const pageNums = [
+    ...Array.from(pagBlock.matchAll(/page=(\d+)/gi)).map((m) => Number(m[1])),
+    ...Array.from(pagBlock.matchAll(/>(\d+)<\/(?:a|span)>/gi)).map((m) => Number(m[1])),
+  ].filter((n) => Number.isFinite(n) && n >= 1);
+  const totalPages = Math.max(items.length > 0 ? page : 1, ...pageNums);
+  const hasNext = text.includes(`page=${page + 1}`) || page < totalPages;
+  return { items, hasNext, totalPages };
 }
 
 async function fetchAnimeCatalog(
@@ -310,11 +319,11 @@ async function fetchAnimeCatalog(
   typeFilter: CatalogTypeFilter = 'all',
   langFilter: CatalogLangFilter = 'all',
   genre = ''
-): Promise<{ items: AnimeCatalogItem[]; hasNext: boolean }> {
+): Promise<{ items: AnimeCatalogItem[]; hasNext: boolean; totalPages: number }> {
   const key = `${query.toLowerCase()}::${page}::${typeFilter}::${langFilter}::${genre.toLowerCase()}`;
   const cached = catalogCache.get(key);
   if (cached && cached.expiresAt > Date.now()) {
-    return { items: cached.items, hasNext: cached.hasNext };
+    return { items: cached.items, hasNext: cached.hasNext, totalPages: cached.totalPages };
   }
 
   const typesToFetch: Array<'Anime' | 'Film' | 'Autres'> =
@@ -325,6 +334,7 @@ async function fetchAnimeCatalog(
       fetchSingleTypeCatalog(t, query, page, langFilter, genre).catch(() => ({
         items: [] as AnimeCatalogItem[],
         hasNext: false,
+        totalPages: 1,
       }))
     )
   );
@@ -333,9 +343,11 @@ async function fetchAnimeCatalog(
   const byNormTitle = new Set<string>();
   const merged: AnimeCatalogItem[] = [];
   let hasNext = false;
+  let totalPages = 1;
 
   for (const res of results) {
     if (res.hasNext) hasNext = true;
+    if (res.totalPages > totalPages) totalPages = res.totalPages;
     for (const item of res.items) {
       if (bySlug.has(item.slug)) continue;
       const norm = normalizeAnimeTitle(item.title);
@@ -349,12 +361,21 @@ async function fetchAnimeCatalog(
   if (merged.length === 0 && results.every((r) => r.items.length === 0) && !query && page === 1) {
     // Only throw if primary catalog failed completely without a search term
     const firstTry = await fetchSingleTypeCatalog('Anime', query, page, langFilter, genre);
-    catalogCache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, items: firstTry.items, hasNext: firstTry.hasNext });
+    catalogCache.set(key, {
+      expiresAt: Date.now() + CACHE_TTL_MS,
+      items: firstTry.items,
+      hasNext: firstTry.hasNext,
+      totalPages: firstTry.totalPages,
+    });
     return firstTry;
   }
 
-  catalogCache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, items: merged, hasNext });
-  return { items: merged, hasNext };
+  if (merged.length > 0 && page > totalPages) {
+    totalPages = page;
+  }
+
+  catalogCache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, items: merged, hasNext, totalPages });
+  return { items: merged, hasNext, totalPages };
 }
 
 async function fetchAnimeDetail(slug: string) {
@@ -698,6 +719,8 @@ export function registerAnimeLabRoutes(app: Express): void {
     session.expiresAt = Date.now() + SESSION_TTL_MS;
     const parsedTarget = new URL(targetUrl);
     const isPlaylistHint = parsedTarget.pathname.toLowerCase().includes('.m3u8') || aid === session.masterAid;
+    const rawRange = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+    const safeRange = !isPlaylistHint && /^bytes=\d+-\d*$/i.test(rawRange) ? rawRange : '';
 
     const upReq = https.request(
       {
@@ -710,6 +733,7 @@ export function registerAnimeLabRoutes(app: Express): void {
           'User-Agent': USER_AGENT,
           Referer: session.referer,
           Accept: '*/*',
+          ...(safeRange ? { Range: safeRange } : {}),
         },
       },
       (upstream) => {
@@ -743,10 +767,15 @@ export function registerAnimeLabRoutes(app: Express): void {
           return;
         }
 
+        res.status(status);
         res.setHeader('Content-Type', ct || 'video/mp2t');
         res.setHeader('Cache-Control', 'no-store');
         const len = upstream.headers['content-length'];
         if (len) res.setHeader('Content-Length', len);
+        const contentRange = upstream.headers['content-range'];
+        if (contentRange) res.setHeader('Content-Range', contentRange);
+        const acceptRanges = upstream.headers['accept-ranges'];
+        if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
 
         upstream.on('error', () => {
           if (!res.headersSent) res.status(502).end();
